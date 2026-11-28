@@ -1099,6 +1099,35 @@ class CompanionApp extends EventEmitter {
       }
     }
 
+    // The model picker — which brain Guardian thinks with. Same shape as
+    // the embedder picker: the console asks here, this asks the agent.
+    if (request.method === "GET" && url.pathname === "/api/model/provider") {
+      const result = await this.controlGet("/model/provider");
+      return json(response, 200, result);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/model/provider/probe") {
+      const body = await readJson(request);
+      const result = await this.controlPost("/model/provider/probe", body);
+      return json(response, 200, result);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/model/provider") {
+      const body = await readJson(request);
+
+      try {
+        const result = await this.controlPost("/model/provider", body);
+        return json(response, 200, result);
+      } catch (error) {
+        return json(response, 422, {
+          ok: false,
+          error: error?.message || String(error),
+          code: error?.code || "model_failed",
+          remedy: error?.remedy || null
+        });
+      }
+    }
+
     if (request.method === "GET" && url.pathname.startsWith("/api/audio/")) {
       const id = path.basename(url.pathname);
       const file = this.#findStagedAudio(id);

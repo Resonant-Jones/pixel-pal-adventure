@@ -141,6 +141,38 @@
       </section>
 
       <!-- ---------------------------------------------------------------- -->
+      <section class="panel memory model" aria-labelledby="model-title">
+        <div class="panel-head">
+          <h2 id="model-title">Model</h2>
+          <span class="hint">which brain Guardian thinks with</span>
+        </div>
+
+        <div class="memory-body">
+          <div class="providers" id="model-providers" role="radiogroup" aria-label="Model provider"></div>
+
+          <div class="embedder">
+            <div class="embedder-head">
+              <h3 id="model-heading">—</h3>
+              <span class="badge" id="model-badge" hidden></span>
+            </div>
+
+            <p class="blurb" id="model-blurb"></p>
+            <p class="note" id="model-notes"></p>
+
+            <div class="fields" id="model-fields"></div>
+
+            <div class="actions">
+              <button class="btn" id="btn-model-test" type="button">Test it</button>
+              <button class="btn primary" id="btn-model-use" type="button">Use this one</button>
+              <span class="hint" id="model-current"></span>
+            </div>
+
+            <p class="result" id="model-result" hidden></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ---------------------------------------------------------------- -->
       <section class="panel log" aria-labelledby="log-title">
         <div class="panel-head">
           <h2 id="log-title">Log</h2>

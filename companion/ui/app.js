@@ -29,19 +29,33 @@ const state = {
   // state change, and a re-render that drops a half-typed API key is the
   // kind of thing that makes a person give up on the panel entirely. The
   // draft is the truth; the inputs are a view of it.
-  embedderDraft: {}
+  embedderDraft: {},
+  // The model picker — which brain Guardian thinks with. Same shape and the
+  // same rules as the embedder picker, because it is the same decision:
+  // pick, test, use.
+  //
+  // `model` is the catalogue the agent reports; `modelSelection` is what the
+  // user has picked in this panel. They are separate on purpose: a
+  // selection is a pending intent until it is probed and used.
+  model: null,
+  modelSelection: null,
+  modelProbes: {},
+  modelBusy: false,
+  modelDraft: {}
 };
 
 let lastTranscriptKey = "";
 let lastLogKey = "";
 let lastStagesKey = "";
 let lastEmbedderKey = "";
+let lastModelKey = "";
 
 function start() {
   wireButtons();
   connectStream();
   pollOnce();
   loadEmbedder();
+  loadModel();
 }
 
 // ---------------------------------------------------------------- transport
@@ -769,6 +783,390 @@ function showEmbedderResult(message, kind) {
   element.dataset.state = kind;
 }
 
+// -------------------------------------------------------------------- model
+//
+// The Model panel.
+//
+// The rule it follows is the one the Memory panel already follows: a user
+// should never have to open a dotfile to choose how Guardian thinks, and
+// should never have to read a stack trace to find out that a choice does
+// not work.
+//
+// The catalogue always shows every provider, including the ones with no key
+// yet, because a list that hides them is deep settings with extra steps.
+//
+// Two buttons, and the order matters. "Test it" never changes anything.
+// "Use this one" tests first, and refuses to switch if the test fails —
+// because a companion that cannot answer is worse than one answering in
+// the previous voice.
+//
+// ONE THING THIS PANEL SAYS THAT THE MEMORY PANEL DOES NOT
+//
+// When the chosen model cannot be built, the runtime keeps the last
+// working one rather than falling back silently. So the panel has to be
+// able to say "you chose OpenAI, but DeepSeek is still answering, and
+// here is why" — otherwise the panel would report a choice that is not
+// in effect.
+
+async function loadModel() {
+  try {
+    const response = await fetch("/api/model/provider");
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok && payload.providers) {
+      state.model = payload;
+      if (!state.modelSelection) {
+        state.modelSelection = payload.current?.provider || payload.providers[0]?.id || null;
+      }
+      renderModel();
+    } else {
+      showModelResult("The agent is not reachable, so the list cannot be loaded.", "bad");
+    }
+  } catch {
+    showModelResult("The agent is not reachable, so the list cannot be loaded.", "bad");
+  }
+}
+
+function renderModel() {
+  const payload = state.model;
+  if (!payload) return;
+
+  const key = JSON.stringify({
+    current: payload.current,
+    status: payload.status,
+    providers: payload.providers.map((p) => [p.id, p.active, p.keyStored]),
+    selection: state.modelSelection,
+    probes: Object.keys(state.modelProbes).sort(),
+    busy: state.modelBusy
+  });
+
+  if (key === lastModelKey) return;
+  lastModelKey = key;
+
+  renderModelList(payload);
+  renderModelDetail(payload);
+}
+
+function renderModelList(payload) {
+  const list = $("model-providers");
+  list.textContent = "";
+
+  for (const provider of payload.providers) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "provider";
+    item.setAttribute("role", "radio");
+    item.setAttribute("aria-checked", String(provider.id === state.modelSelection));
+
+    if (provider.id === state.modelSelection) {
+      item.dataset.selected = "true";
+    }
+
+    const head = document.createElement("div");
+    head.className = "provider-head";
+
+    const dot = document.createElement("i");
+    dot.dataset.state = modelProviderStatus(provider);
+
+    const label = document.createElement("b");
+    label.textContent = provider.label;
+
+    head.appendChild(dot);
+    head.appendChild(label);
+
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = modelProviderBadge(provider);
+    badge.dataset.state = modelProviderStatus(provider);
+    head.appendChild(badge);
+
+    const blurb = document.createElement("span");
+    blurb.className = "provider-blurb";
+    blurb.textContent = provider.blurb;
+
+    item.appendChild(head);
+    item.appendChild(blurb);
+
+    item.addEventListener("click", () => {
+      state.modelSelection = provider.id;
+      renderModel();
+    });
+
+    list.appendChild(item);
+  }
+}
+
+// What is known about a provider right now. Deliberately conservative: a
+// provider with a key saved has NOT been tested, and the panel must not
+// imply that it has.
+function modelProviderStatus(provider) {
+  if (provider.active) {
+    return "ok";
+  }
+
+  const probe = state.modelProbes[provider.id];
+  if (probe) {
+    return probe.ok ? "ok" : "bad";
+  }
+
+  if (provider.needsKey) {
+    return "warn";
+  }
+
+  return "idle";
+}
+
+function modelProviderBadge(provider) {
+  if (provider.active) {
+    return "in use";
+  }
+
+  const probe = state.modelProbes[provider.id];
+  if (probe) {
+    if (probe.ok) {
+      return probe.latencyMs ? `${probe.latencyMs}ms` : "works";
+    }
+    return probe.code || "failed";
+  }
+
+  if (provider.needsKey) {
+    return "needs a key";
+  }
+
+  if (provider.keyStored) {
+    return "key saved";
+  }
+
+  return provider.local ? "local" : "not tested";
+}
+
+function renderModelDetail(payload) {
+  const provider = payload.providers.find((item) => item.id === state.modelSelection);
+
+  if (!provider) {
+    $("model-title").textContent = "—";
+    $("model-blurb").textContent = "";
+    $("model-notes").textContent = "";
+    $("model-fields").textContent = "";
+    $("model-badge").hidden = true;
+    return;
+  }
+
+  $("model-title").textContent = provider.label;
+  $("model-blurb").textContent = provider.blurb;
+  $("model-notes").textContent = provider.notes || "";
+
+  const badge = $("model-badge");
+  badge.hidden = false;
+  badge.textContent = modelProviderBadge(provider);
+  badge.dataset.state = modelProviderStatus(provider);
+
+  const current = payload.current?.provider === provider.id;
+  const running = payload.status?.runningProvider;
+
+  if (current) {
+    $("model-current").textContent = "Guardian is thinking with this one now.";
+  } else if (running && running !== current) {
+    $("model-current").textContent =
+      `Guardian is still thinking with ${modelProviderName(running)}.`;
+  } else {
+    $("model-current").textContent = `Guardian is thinking with ${modelProviderName(running)} now.`;
+  }
+
+  renderModelFields(provider, payload);
+
+  const use = $("btn-model-use");
+  use.disabled = state.modelBusy || current;
+  use.textContent = current ? "Already in use" : "Use this one";
+}
+
+function modelProviderName(id) {
+  const provider = (state.model?.providers || []).find((item) => item.id === id);
+  return provider ? provider.label : "nothing yet";
+}
+
+// The fields a provider needs, and nothing more. A provider that needs no
+// key gets no key box; a provider that talks to an address gets an address
+// box. The panel should not look the same for all of them.
+function renderModelFields(provider, payload) {
+  const container = $("model-fields");
+  container.textContent = "";
+
+  const current = payload.current?.provider === provider.id ? payload.current : null;
+  const fields = provider.fields || [];
+  const draft = modelDraft(provider.id);
+
+  if (!fields.length) {
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent = "This one needs nothing from you.";
+    container.appendChild(note);
+    return;
+  }
+
+  for (const field of fields) {
+    const label = document.createElement("label");
+    label.className = "field";
+
+    const caption = document.createElement("span");
+    caption.textContent = fieldCaption(field);
+
+    const input = document.createElement("input");
+    input.type = field === "apiKey" ? "password" : field === "baseUrl" ? "url" : "text";
+    input.id = `model-${field}`;
+    input.dataset.field = field;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+
+    if (field === "apiKey") {
+      input.placeholder = provider.keyStored ? "key saved — type to replace" : "paste the key";
+      input.value = draft.apiKey || "";
+    } else if (field === "baseUrl") {
+      input.placeholder = provider.id === "ollama" ? "http://127.0.0.1:11434/v1" : "https://…";
+      input.value = draft.baseUrl !== undefined ? draft.baseUrl : current?.baseUrl || "";
+    } else {
+      input.placeholder = provider.defaultModel || "model name";
+      input.value =
+        draft.model !== undefined ? draft.model : current?.model || provider.defaultModel || "";
+    }
+
+    // Seed the draft with what is on screen, so the draft and the field
+    // never disagree. A field showing an address the request does not send
+    // is a field that lies.
+    if (draft[field] === undefined) {
+      draft[field] = input.value;
+    }
+
+    input.addEventListener("input", () => {
+      draft[input.dataset.field] = input.value;
+    });
+
+    label.appendChild(caption);
+    label.appendChild(input);
+    container.appendChild(label);
+  }
+}
+
+function modelDraft(providerId) {
+  if (!state.modelDraft[providerId]) {
+    state.modelDraft[providerId] = {};
+  }
+
+  return state.modelDraft[providerId];
+}
+
+// What the panel sends. The key is only sent when the user typed one, so
+// an empty box never wipes a key that is already saved. The address and the
+// model are sent whenever they are set, because for those the panel IS the
+// place the answer lives.
+function modelPayload() {
+  const payload = { provider: state.modelSelection };
+  const draft = modelDraft(state.modelSelection);
+
+  if (draft.apiKey && draft.apiKey.trim()) {
+    payload.apiKey = draft.apiKey.trim();
+  }
+
+  if (draft.baseUrl && draft.baseUrl.trim()) {
+    payload.baseUrl = draft.baseUrl.trim();
+  }
+
+  if (draft.model && draft.model.trim()) {
+    payload.model = draft.model.trim();
+  }
+
+  return payload;
+}
+
+async function testModel() {
+  if (!state.modelSelection || state.modelBusy) return;
+
+  state.modelBusy = true;
+  renderModel();
+  showModelResult("Testing…", "run");
+
+  try {
+    const response = await fetch("/api/model/provider/probe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(modelPayload())
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    const probe = payload.probe || payload;
+
+    state.modelProbes[state.modelSelection] = probe;
+
+    if (probe.ok) {
+      const ms = probe.latencyMs ? ` in ${probe.latencyMs}ms` : "";
+      showModelResult(`It works. ${modelProviderName(probe.provider)} answered${ms}.`, "ok");
+    } else {
+      showModelResult(
+        [probe.error || "It did not work.", probe.remedy].filter(Boolean).join(" "),
+        "bad"
+      );
+    }
+  } catch (error) {
+    showModelResult(`The agent is not reachable: ${error.message}`, "bad");
+  } finally {
+    state.modelBusy = false;
+    lastModelKey = "";
+    renderModel();
+  }
+}
+
+async function useModel() {
+  if (!state.modelSelection || state.modelBusy) return;
+
+  state.modelBusy = true;
+  renderModel();
+  showModelResult("Testing and switching…", "run");
+
+  try {
+    const response = await fetch("/api/model/provider", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(modelPayload())
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    const probe = payload.probe || {};
+
+    if (payload.ok) {
+      state.modelProbes[payload.provider || state.modelSelection] = probe;
+      showModelResult(
+        `Guardian is thinking with ${modelProviderName(payload.provider)} now. It takes effect on the next thing it says.`,
+        "ok"
+      );
+      await loadModel();
+    } else {
+      const detail = payload.probe || payload;
+      state.modelProbes[state.modelSelection] = detail;
+      showModelResult(
+        [
+          detail.error || payload.error || "It did not work.",
+          detail.remedy || payload.remedy
+        ]
+          .filter(Boolean)
+          .join(" "),
+        "bad"
+      );
+    }
+  } catch (error) {
+    showModelResult(`The agent is not reachable: ${error.message}`, "bad");
+  } finally {
+    state.modelBusy = false;
+    lastModelKey = "";
+    renderModel();
+  }
+}
+
+function showModelResult(message, kind) {
+  const element = $("model-result");
+  element.hidden = false;
+  element.textContent = message;
+  element.dataset.state = kind;
+}
+
 // ------------------------------------------------------------------ actions
 
 function wireButtons() {
@@ -780,6 +1178,9 @@ function wireButtons() {
 
   $("btn-embedder-test").addEventListener("click", () => testEmbedder());
   $("btn-embedder-use").addEventListener("click", () => useEmbedder());
+
+  $("btn-model-test").addEventListener("click", () => testModel());
+  $("btn-model-use").addEventListener("click", () => useModel());
 
   for (const id of ["say-text", "player-text"]) {
     $(id).addEventListener("keydown", (event) => {

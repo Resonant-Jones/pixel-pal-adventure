@@ -24,7 +24,7 @@ const { DeterministicEmbedder } = require("./providers/deterministic");
 const { CodexifyEmbedder } = require("./providers/codexify");
 const { OpenAiCompatibleEmbedder } = require("./providers/openaiCompatible");
 const { MiniMaxEmbedder } = require("./providers/minimax");
-const { credentialFor } = require("./credentials");
+const { credentialFor, hasStoredCredential } = require("./credentials");
 
 // The catalogue. Ordered the way a person would choose: free and local
 // first, then the providers that cost money, then the fallback that cannot
@@ -132,7 +132,7 @@ function providerEnv(providerId, { env = process.env, credentialsFile } = {}) {
   return next;
 }
 
-function getProviderDescriptor(providerId, env = process.env) {
+function getProviderDescriptor(providerId, env = process.env, { credentialsFile } = {}) {
   const id = String(providerId || "").trim().toLowerCase();
   const descriptor = PROVIDERS.find((provider) => provider.id === id);
 
@@ -140,7 +140,13 @@ function getProviderDescriptor(providerId, env = process.env) {
     return null;
   }
 
-  const hasKey = descriptor.keyEnvNames.some((name) => Boolean(String(env[name] || "").trim()));
+  // "Has a key" means a key the user can use — from the environment OR
+  // from the store. Checking only the environment made the panel say
+  // "needs a key" about a provider whose key was saved, which is a lie the
+  // user has to act on.
+  const hasKey =
+    descriptor.keyEnvNames.some((name) => Boolean(String(env[name] || "").trim())) ||
+    hasStoredCredential(id, env, credentialsFile);
 
   return {
     ...descriptor,
@@ -150,8 +156,8 @@ function getProviderDescriptor(providerId, env = process.env) {
 }
 
 // The catalogue for the picker.
-function listProviders(env = process.env) {
-  return PROVIDERS.map((provider) => getProviderDescriptor(provider.id, env));
+function listProviders(env = process.env, options = {}) {
+  return PROVIDERS.map((provider) => getProviderDescriptor(provider.id, env, options));
 }
 
 /**

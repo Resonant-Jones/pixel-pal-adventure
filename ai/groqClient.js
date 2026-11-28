@@ -34,7 +34,13 @@ function postJson(urlString, { headers = {}, body, timeoutMs = 30000, providerLa
           const statusCode = response.statusCode || 500;
 
           if (statusCode < 200 || statusCode >= 300) {
-            reject(new Error(`${providerLabel} request failed (${statusCode}): ${data || "empty response body"}`));
+            const error = new Error(`${providerLabel} request failed (${statusCode}): ${data || "empty response body"}`);
+            // The status code is the difference between "your key was
+            // rejected" and "that model does not exist", and a person
+            // reading a picker needs to be told which one happened.
+            error.status = statusCode;
+            error.provider = providerLabel;
+            reject(error);
             return;
           }
 
@@ -254,6 +260,22 @@ class GroqClient {
     temperature = this.config.temperature,
     maxTokens = this.config.maxTokens
   }) {
+    // The output-token field was renamed for the newer OpenAI models.
+    //
+    // `max_tokens` is what the older OpenAI-shaped providers accept and
+    // what every one of them still wants. `max_completion_tokens` is what
+    // the GPT-5/GPT-6 generation accepts, and it rejects the old name.
+    // The provider says which it is, rather than the client guessing from
+    // the model name.
+    const tokenField = this.config.tokenField || "max_tokens";
+
+    // Temperature is omitted entirely when the provider does not want one.
+    // A reasoning model can refuse a temperature it does not like, and the
+    // error it returns does not explain that — it just says the value is
+    // unsupported. So it is sent only when it was explicitly asked for.
+    const temperatureField =
+      temperature === null || temperature === undefined ? {} : { temperature };
+
     const response = await postJson(`${this.config.baseUrl}/chat/completions`, {
       timeoutMs: this.config.timeoutMs,
       providerLabel: this.config.providerLabel || "Groq",
@@ -262,13 +284,15 @@ class GroqClient {
       },
       body: {
         model: this.config.model,
-        temperature,
-        max_tokens: maxTokens,
-        // Provider-specific passthrough (e.g. DeepSeek's `thinking` toggle).
-        // Reasoning models spend part of max_tokens on hidden reasoning before
-        // emitting any visible content, so a tight budget can be consumed
-        // entirely by thinking and return an empty message — which surfaces to
-        // a child as the companion silently ignoring them.
+        ...temperatureField,
+        [tokenField]: maxTokens,
+        // Provider-specific passthrough (e.g. DeepSeek's `thinking` toggle,
+        // OpenAI's `reasoning_effort`).
+        // Reasoning models spend part of the output budget on hidden
+        // reasoning before emitting any visible content, so a tight budget
+        // can be consumed entirely by thinking and return an empty
+        // message — which surfaces to a child as the companion silently
+        // ignoring them.
         ...(this.config.extraBody || {}),
         messages: [
           {

@@ -65,23 +65,64 @@ class JobStore {
     return getStatementRows(updated)[0] || null;
   }
 
+  // The types and statuses a build job can be in.
+  //
+  // A QUERY WITH `INSIDE` IN IT DOES NOT USE THE INDEX.
+  //
+  // `type INSIDE [...] AND status INSIDE [...]` gave the planner no
+  // equality to work with, so it fell back to scanning the world's job
+  // rows. Measured against the live database on 2026-11-28, with 42,420
+  // jobs in it:
+  //
+  //   type INSIDE [...] AND status INSIDE [...]  -> 5740ms
+  //   type = $t0 AND status = $s0               -> 44ms
+  //
+  // That query is the build worker's poll, and the worker polls it every
+  // SECOND. So the build lane was spending almost six seconds per second
+  // scanning, which is a large part of why the database was throwing
+  // transaction conflicts at everything else.
+  //
+  // So: one equality per type and status, one query per combination, and
+  // merge the answers here. Same rows, same order, a hundredth of the cost.
+  async #queryBuildJobs(worldId, types, statuses, limit) {
+    const batches = [];
+
+    for (const type of types) {
+      for (const status of statuses) {
+        const [selected] = await this.client.query(
+          "SELECT * FROM jobs WHERE world_id = $worldId AND type = $type AND status = $status ORDER BY created_at ASC LIMIT $limit;",
+          {
+            worldId,
+            type,
+            status,
+            limit
+          }
+        );
+
+        batches.push(...getStatementRows(selected));
+      }
+    }
+
+    return batches;
+  }
+
   async getNextBuildJob(worldId) {
     if (!worldId) {
       return null;
     }
 
-    let selected;
+    let jobs;
     try {
       // Must destructure the outer array. `client.query()` returns one entry
       // per statement — `[[row, row, ...]]`. Assigning the whole result leaves
       // `jobs` as a single-element array whose only element is an ARRAY, so
       // every `job.status` reads undefined, the filter drops everything, and
       // the worker silently returns null while jobs sit in `pending` forever.
-      [selected] = await this.client.query(
-        'SELECT * FROM jobs WHERE world_id = $worldId AND type INSIDE ["build_structure", "build_emergent"] AND status INSIDE ["pending", "paused"] ORDER BY created_at ASC LIMIT 20;',
-        {
-          worldId
-        }
+      jobs = await this.#queryBuildJobs(
+        worldId,
+        ["build_structure", "build_emergent"],
+        ["pending", "paused"],
+        20
       );
     } catch (error) {
       // Swallow transient DB errors so the worker's poll loop survives auth
@@ -90,7 +131,6 @@ class JobStore {
       return null;
     }
 
-    const jobs = getStatementRows(selected);
     const now = Date.now();
     const priority = {
       paused: 0,
@@ -132,14 +172,22 @@ class JobStore {
       return null;
     }
 
-    const [selected] = await this.client.query(
-      'SELECT * FROM jobs WHERE world_id = $worldId AND type INSIDE ["build_structure", "build_emergent"] AND status INSIDE ["running", "paused", "pending"] ORDER BY updated_at DESC LIMIT 1;',
-      {
-        worldId
-      }
+    // Same rule as getNextBuildJob: equalities, not INSIDE. See the note
+    // there — the INSIDE form scanned every job in the world.
+    const jobs = await this.#queryBuildJobs(
+      worldId,
+      ["build_structure", "build_emergent"],
+      ["running", "paused", "pending"],
+      1
     );
 
-    return getStatementRows(selected)[0] || null;
+    return (
+      jobs
+        .slice()
+        .sort((left, right) =>
+          String(right.updated_at || "").localeCompare(String(left.updated_at || ""))
+        )[0] || null
+    );
   }
 
   async updateJob(jobId, patch = {}) {

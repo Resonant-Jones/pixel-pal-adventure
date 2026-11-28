@@ -1,121 +1,67 @@
 // memory/embeddings/credentials.js
 //
-// Where an API key chosen in the picker lives.
+// The embedder's keys. A thin wrapper over the shared store, so the
+// embedder and the chat model can never write the same file in two
+// different shapes.
 //
-// WHY IT IS NOT IN .env
+// THE NAMESPACE
 //
-// The whole point of the picker is that a user should not have to open a
-// dotfile to use the thing they picked. A key typed into the panel is
-// written here instead, and the file is never committed: it lives under
-// `.local/`, which is already ignored.
+// Embedder keys are stored under "embedder:<provider>", and the chat
+// model's under "chat:<provider>". They are different keys for the same
+// company, and one must never silently become the other.
 //
-// WHY IT IS NOT IN THE DATABASE
-//
-// The database holds memories, not secrets. A key that has to be readable
-// by the agent and the companion app, but that neither of them should be
-// able to leak into a memory dump, belongs in a file with tight
-// permissions rather than in a table.
-//
-// WHAT ELSE IS HERE
-//
-// The key is stored per provider, so switching between OpenAI and a local
-// model does not lose the one you are not currently using.
+// The environment fallbacks are the OLD, un-namespaced variable names —
+// OPENAI_API_KEY and friends — because those are what .env has always
+// used, and a user who already put OPENAI_API_KEY there has both a
+// working embedder and a working model without knowing it.
 
-const fs = require("node:fs");
-const path = require("node:path");
+const {
+  CREDENTIALS_FILE,
+  credentialFor: readCredentialFor,
+  hasStoredCredential: readHasStoredCredential,
+  readAll,
+  writeAll
+} = require("../credentials");
 
-const CREDENTIALS_FILE = path.resolve(__dirname, "..", "..", ".local", "credentials.json");
+// Which environment variable carries each embedder's key.
+const EMBEDDER_KEY_ENV = {
+  openai: ["OPENAI_API_KEY"],
+  compatible: ["COMPATIBLE_EMBED_API_KEY"],
+  minimax: ["MINIMAX_API_KEY"],
+  codexify: ["CODEXIFY_API_KEY", "GUARDIAN_API_KEY"]
+};
 
-function ensureDirectory(filePath) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-}
-
-function readAll(filePath = CREDENTIALS_FILE) {
-  try {
-    if (!fs.existsSync(filePath)) {
-      return {};
-    }
-
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    // A corrupt credentials file must not stop the agent from starting. The
-    // worst case is that the user types the key again.
-    return {};
-  }
-}
-
-function writeAll(credentials, filePath = CREDENTIALS_FILE) {
-  ensureDirectory(filePath);
-  fs.writeFileSync(filePath, `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
-
-  // writeFile only applies mode when it creates the file, so set it again.
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // Best effort. The directory is already inside the project.
-  }
-
-  return credentials;
-}
+// The namespace. Embedder keys live under "embedder:<provider>", and the
+// chat model's under "chat:<provider>" — different keys for the same
+// company, so one can never quietly become the other.
+const namespace = (providerId) => `embedder:${String(providerId || "").trim().toLowerCase()}`;
 
 /**
- * The key for a provider, preferring what the user typed over what is in
+ * The key for an embedder, preferring what the user typed over what is in
  * the environment.
  */
 function credentialFor(providerId, env = process.env, filePath = CREDENTIALS_FILE) {
   const id = String(providerId || "").trim().toLowerCase();
-  const stored = readAll(filePath);
 
-  const fromStore = stored?.[id]?.apiKey;
-  if (fromStore) {
-    return String(fromStore);
-  }
-
-  const envNames = {
-    openai: ["OPENAI_API_KEY"],
-    compatible: ["COMPATIBLE_EMBED_API_KEY"],
-    minimax: ["MINIMAX_API_KEY"],
-    codexify: ["CODEXIFY_API_KEY", "GUARDIAN_API_KEY"]
-  }[id] || [];
-
-  for (const name of envNames) {
-    const value = String(env[name] || "").trim();
-    if (value) {
-      return value;
-    }
-  }
-
-  return "";
-}
-
-function storeCredential(providerId, apiKey, filePath = CREDENTIALS_FILE) {
-  const id = String(providerId || "").trim().toLowerCase();
-
-  if (!id) {
-    return readAll(filePath);
-  }
-
-  const credentials = readAll(filePath);
-
-  if (apiKey === null || apiKey === undefined || String(apiKey).trim() === "") {
-    delete credentials[id];
-  } else {
-    credentials[id] = {
-      apiKey: String(apiKey).trim(),
-      updated_at: new Date().toISOString()
-    };
-  }
-
-  return writeAll(credentials, filePath);
+  return readCredentialFor(namespace(id), env, filePath, EMBEDDER_KEY_ENV[id] || []);
 }
 
 function hasStoredCredential(providerId, env = process.env, filePath = CREDENTIALS_FILE) {
   return Boolean(credentialFor(providerId, env, filePath));
 }
 
+// The write side has to use the SAME namespace as the read side. It did not,
+// once: the read looked under "embedder:openai" and the write under
+// "openai", so a key saved by the panel was invisible to the thing that
+// read it. Saving a key and never finding it again is the worst possible
+// bug in a picker.
+function storeCredential(providerId, apiKey, filePath = CREDENTIALS_FILE) {
+  return require("../credentials").storeCredential(namespace(providerId), apiKey, filePath);
+}
+
 module.exports = {
   CREDENTIALS_FILE,
+  EMBEDDER_KEY_ENV,
   credentialFor,
   hasStoredCredential,
   readAll,

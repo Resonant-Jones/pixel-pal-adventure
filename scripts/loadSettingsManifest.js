@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { DEFAULT_PROVIDER_ID, ENV_SELECTABLE_PROVIDER_IDS } = require("../ai/providerRegistry");
 
 const MANIFEST_FILENAME = "guardian-shell.settings.json";
 const LOCAL_DIR = ".local";
@@ -80,18 +81,23 @@ function parseBoolean(value, fallback = false) {
 // DeepSeek was missing from this list, which made normalizeProvider() silently
 // coerce LLM_PROVIDER=deepseek to "groq". The manifest therefore reported Groq
 // to the dashboard while DeepSeek served every real request, and DeepSeek could
-// not be selected in the UI at all. Keep this list in sync with buildLlmClient().
-const SUPPORTED_PROVIDERS = ["minimax", "deepseek", "groq", "ollama"];
+// not be selected in the UI at all.
+//
+// The list now comes from the registry, which is where the providers actually
+// live — so a provider cannot be added in one place and forgotten in the
+// other. "compatible" is deliberately not here: it needs a base URL and a
+// model name, which this environment path cannot know.
+const SUPPORTED_PROVIDERS = ENV_SELECTABLE_PROVIDER_IDS;
 
 function normalizeProvider(value) {
   if (!value) {
-    return "groq";
+    return DEFAULT_PROVIDER_ID;
   }
   const normalized = String(value).trim().toLowerCase();
   if (SUPPORTED_PROVIDERS.includes(normalized)) {
     return normalized;
   }
-  return "groq";
+  return DEFAULT_PROVIDER_ID;
 }
 
 function migrateFromEnv(env = process.env) {
@@ -358,8 +364,10 @@ module.exports = {
   CODE_DEFAULTS,
   MANIFEST_PATH,
   LOCAL_DIR,
+  SUPPORTED_PROVIDERS,
   loadOrCreateManifest,
   loadManifest,
+  normalizeProvider,
   saveManifest,
   resolveEffectiveSettings,
   validateManifest,

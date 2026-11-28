@@ -48,6 +48,13 @@ const {
 } = require("../memory/embeddings/registry");
 const { EmbeddingError } = require("../memory/embeddings/base");
 const { hasStoredCredential, storeCredential } = require("../memory/embeddings/credentials");
+const {
+  createLlmClient,
+  getProviderDescriptor: getLlmProviderDescriptor,
+  listProviders: listLlmProviders,
+  probeLlmProvider,
+  providerEnv: llmProviderEnv
+} = require("../ai/providerRegistry");
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -152,6 +159,11 @@ class AgentRuntime {
     uiPreferenceStore = null,
     learningStore,
     llmClient,
+    // Builds a client for a named provider. The runtime uses it to rebuild
+    // the client when the user picks a different model in the console, so
+    // the change takes effect on the next turn instead of at the next
+    // restart.
+    llmClientFactory = null,
     actionExecutor,
     surrealClient,
     threadId,
@@ -194,6 +206,18 @@ class AgentRuntime {
     this.profileStore = profileStore;
     this.learningStore = learningStore || null;
     this.llmClient = llmClient;
+    this.llmClientFactory = llmClientFactory;
+    // Which provider the CURRENT client belongs to, and which one the user
+    // chose. They are usually the same; when they are not, the chosen one
+    // could not be built and the old client is still answering.
+    this.llmClientProvider = llmProvider;
+    this.llmChoice = { provider: llmProvider, model: null, baseUrl: null };
+    this.llmStatus = {
+      ok: true,
+      degraded: false,
+      reason: "default",
+      lastError: null
+    };
     this.actionExecutor = actionExecutor;
     this.surrealClient = surrealClient;
     this.threadId = threadId;
@@ -1304,6 +1328,269 @@ class AgentRuntime {
     }
   }
 
+  // --- the model picker ------------------------------------------------------
+  //
+  // The companion's brain is a user choice, not a deployment detail.
+  //
+  // It is picked in the console, probed before it is believed, and
+  // remembered across restarts in ui_preferences — the same three rules the
+  // embedder follows, for the same reasons.
+  //
+  // There is one rule the embedder does NOT need, and it is the important
+  // one. The embedder can fall back to a deterministic local vectoriser,
+  // because "roughly right" beats "empty". A model cannot: falling back
+  // would mean the companion keeps talking in a voice nobody chose, and
+  // never says so. So when the chosen model cannot be built or fails, the
+  // runtime KEEPS the last working client and the status says which one is
+  // really running and why the choice is not in effect.
+
+  // The environment a provider should be built with. It takes the provider
+  // it is FOR, so a probe of "openai" sees the OpenAI key even while the
+  // active choice is something else entirely.
+  #llmEnv(providerId) {
+    return llmProviderEnv(providerId, { env: process.env });
+  }
+
+  // The client in use, rebuilt when the choice changes.
+  getLlmClient() {
+    const target = this.llmChoice.provider;
+
+    if (this.llmClientProvider === target) {
+      return this.llmClient;
+    }
+
+    if (!this.llmClientFactory) {
+      // No factory — the client was injected, and it is all there is.
+      this.llmClientProvider = target;
+      return this.llmClient;
+    }
+
+    try {
+      const client = this.llmClientFactory(target, {
+        model: this.llmChoice.model,
+        baseUrl: this.llmChoice.baseUrl
+      });
+
+      this.llmClient = client;
+      this.llmClientProvider = target;
+      this.llmProvider = target;
+      this.llmStatus = {
+        ok: true,
+        degraded: false,
+        reason: null,
+        lastError: null
+      };
+    } catch (error) {
+      // Could not build the chosen provider. KEEP the last working client:
+      // a companion that suddenly talks in a voice nobody chose is worse
+      // than one that keeps talking in the old one, and the status says so.
+      this.llmStatus = {
+        ok: false,
+        degraded: true,
+        reason: "build_failed",
+        lastError: error?.message || String(error)
+      };
+
+      this.logger.warn?.(
+        `[model] could not build "${target}" — keeping the previous model:`,
+        error?.message || error
+      );
+    }
+
+    return this.llmClient;
+  }
+
+  // What the picker needs to draw itself: the catalogue, the choice, and
+  // which model is REALLY answering.
+  getLlmStatus() {
+    const providers = listLlmProviders(process.env).map((provider) => ({
+      ...provider,
+      active: provider.id === this.llmChoice.provider,
+      keyStored: hasStoredCredential(
+        `chat:${provider.id}`,
+        process.env,
+        undefined,
+        provider.keyEnvNames
+      )
+    }));
+
+    return {
+      current: {
+        provider: this.llmChoice.provider,
+        model: this.llmChoice.model,
+        baseUrl: this.llmChoice.baseUrl || null
+      },
+      status: {
+        ...this.llmStatus,
+        // The provider whose client is actually in use. When the choice
+        // could not be built, this is NOT the choice, and the panel says so
+        // rather than pretending otherwise.
+        runningProvider: this.llmClientProvider || this.llmProvider,
+        choiceInEffect: this.llmClientProvider === this.llmChoice.provider
+      },
+      providers
+    };
+  }
+
+  // Test a provider without committing to it.
+  async probeLlmProviderChoice({ provider, model, baseUrl, apiKey } = {}) {
+    const target = String(provider || this.llmChoice.provider || "").trim().toLowerCase();
+
+    if (apiKey) {
+      storeCredential(`chat:${target}`, apiKey, undefined);
+    }
+
+    return probeLlmProvider(target, {
+      env: this.#llmEnv(target),
+      model: model || null,
+      baseUrl: baseUrl || null,
+      apiKey: apiKey || null
+    });
+  }
+
+  // Choose a model. Probes first; refuses to switch to something that does
+  // not work, because a companion that cannot answer is worse than one
+  // answering in the previous voice.
+  async setLlmProvider({ provider, model, baseUrl, apiKey, persist = true } = {}) {
+    const target = String(provider || "").trim().toLowerCase();
+
+    if (!target) {
+      throw new Error("No model provider was chosen.");
+    }
+
+    const descriptor = getLlmProviderDescriptor(target, process.env);
+    if (!descriptor) {
+      throw new Error(
+        `Unknown model provider "${target}". Choose one of: ${listLlmProviders(process.env).map((item) => item.id).join(", ")}.`
+      );
+    }
+
+    if (apiKey) {
+      storeCredential(`chat:${target}`, apiKey, undefined);
+    }
+
+    const probe = await probeLlmProvider(target, {
+      env: this.#llmEnv(target),
+      model: model || null,
+      baseUrl: baseUrl || null
+    });
+
+    if (!probe.ok) {
+      this.llmStatus = {
+        ok: false,
+        degraded: this.llmClientProvider !== target,
+        reason: probe.code,
+        lastError: probe.error
+      };
+
+      this.emitRuntimeEvent("model_probe_failed", {
+        provider: target,
+        error: probe.error,
+        code: probe.code,
+        remedy: probe.remedy || null
+      });
+
+      return {
+        ok: false,
+        selected: false,
+        provider: target,
+        probe,
+        status: this.getLlmStatus()
+      };
+    }
+
+    this.llmChoice = {
+      provider: target,
+      model: model || probe.model || descriptor.defaultModel || null,
+      // The address travels with the choice, for the same reason it does
+      // for the embedder: a provider on a server is not the same address
+      // as the one on this laptop, and the address the user typed has to
+      // survive a restart along with the provider.
+      baseUrl: baseUrl || null
+    };
+
+    // Force the client to be rebuilt on the next turn.
+    this.llmClientProvider = null;
+
+    this.setRuntimeState({
+      liveConfig: {
+        ...this.runtimeState.liveConfig,
+        model: { ...this.llmChoice }
+      }
+    });
+
+    if (persist && this.uiPreferenceStore) {
+      try {
+        await this.uiPreferenceStore.set("chat.model", {
+          ...this.llmChoice,
+          updated_at: new Date().toISOString()
+        });
+      } catch (error) {
+        this.logger.warn?.("[model] could not remember the choice:", error?.message || error);
+      }
+    }
+
+    this.emitRuntimeEvent("model_provider_selected", {
+      provider: target,
+      model: this.llmChoice.model
+    });
+
+    this.logger.info?.(`[model] "${target}" selected (${this.llmChoice.model})`);
+
+    return {
+      ok: true,
+      selected: true,
+      provider: target,
+      probe,
+      status: this.getLlmStatus()
+    };
+  }
+
+  // Restore the chosen model after a restart.
+  async loadLlmPreference() {
+    if (!this.uiPreferenceStore) {
+      return null;
+    }
+
+    try {
+      const stored = await this.uiPreferenceStore.get("chat.model");
+      const provider = stored?.value?.provider;
+
+      if (!provider) {
+        return null;
+      }
+
+      const descriptor = getLlmProviderDescriptor(provider, process.env);
+      if (!descriptor) {
+        this.logger.warn?.(`[model] "${provider}" is no longer a known provider — ignoring it`);
+        return null;
+      }
+
+      this.llmChoice = {
+        provider,
+        model: stored?.value?.model || null,
+        baseUrl: stored?.value?.baseUrl || null
+      };
+
+      // The client in use was built for the provider in the environment, so
+      // it has to be rebuilt for the one that was chosen.
+      this.llmClientProvider = null;
+
+      this.setRuntimeState({
+        liveConfig: {
+          ...this.runtimeState.liveConfig,
+          model: { ...this.llmChoice }
+        }
+      });
+
+      this.logger.info?.(`[model] restored "${provider}" from ui_preferences`);
+      return this.llmChoice;
+    } catch (error) {
+      this.logger.warn?.("[model] could not restore the preference:", error?.message || error);
+      return null;
+    }
+  }
+
   // Who is speaking, and therefore what they are allowed to reach.
   //
   // "approved" means the player is on the family's vetted list: the primary
@@ -2145,6 +2432,13 @@ class AgentRuntime {
     // ask for a vector, so the first memory written after a restart uses the
     // same provider as the last one before it.
     await this.loadEmbedderPreference();
+
+    // The model the user chose last time. Restored before the first turn,
+    // so the companion speaks with the same voice it did before the
+    // restart — and if the chosen provider cannot be built, the runtime
+    // keeps the one from the environment and says so.
+    await this.loadLlmPreference();
+
     const identityProfile = this.getIdentityPromptProfile();
 
     await this.messageStore.ensureCharacter({
@@ -3341,7 +3635,7 @@ class AgentRuntime {
         }
 
         try {
-          reply = await this.llmClient.complete({
+          reply = await this.getLlmClient().complete({
             systemPrompt: context.systemPrompt,
             userPrompt: context.userPrompt
           });
@@ -3789,7 +4083,7 @@ class AgentRuntime {
       return null;
     }
 
-    const { summary } = await this.llmClient.summarizeAdventure({
+    const { summary } = await this.getLlmClient().summarizeAdventure({
       systemPrompt: summaryContext.systemPrompt,
       userPrompt: summaryContext.userPrompt
     });

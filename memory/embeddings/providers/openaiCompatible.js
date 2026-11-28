@@ -32,7 +32,17 @@ class OpenAiCompatibleEmbedder {
     this.local = false;
     this.free = false;
 
-    this.baseUrl = String(baseUrl || env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+    // The base URL comes from the provider's OWN variable.
+    //
+    // It used to fall back to OPENAI_BASE_URL for every provider, back when
+    // "OPENAI_" was the generic name for an OpenAI-shaped service. Now that
+    // OpenAI is a provider of its own, that fallback would quietly point
+    // the "another provider" embedder at OpenAI — so a user asking for
+    // somewhere else would get OpenAI's vectors and never know it.
+    const defaultBaseUrl = name === "openai" ? "https://api.openai.com/v1" : "";
+    const baseUrlEnvName = name === "openai" ? "OPENAI_BASE_URL" : "COMPATIBLE_EMBED_BASE_URL";
+
+    this.baseUrl = String(baseUrl || env[baseUrlEnvName] || defaultBaseUrl).replace(/\/+$/, "");
     this.apiKey = apiKey || env[keyEnvName] || "";
     this.timeoutMs = timeoutMs;
   }

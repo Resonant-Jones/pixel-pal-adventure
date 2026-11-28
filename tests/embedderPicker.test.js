@@ -10,6 +10,12 @@ const {
   probeEmbedder,
   providerEnv
 } = require("../memory/embeddings/registry");
+
+// The tests must not read the developer's real credentials file. A key
+// saved on this machine would otherwise change what the catalogue reports,
+// and a test that passes on one machine and fails on another is worse than
+// no test at all.
+const ISOLATED_CREDENTIALS = path.join(__dirname, "..", ".local", "test-no-credentials.json");
 const { EmbeddingError, assertVector, cosineSimilarity, l2Normalize } = require("../memory/embeddings/base");
 const { DeterministicEmbedder } = require("../memory/embeddings/providers/deterministic");
 const { UiPreferenceStore } = require("../memory/uiPreferenceStore");
@@ -39,7 +45,7 @@ const { storeCredential, readAll, credentialFor } = require("../memory/embedding
 // ------------------------------------------------------- the catalogue rule
 
 function testEveryProviderIsListed() {
-  const catalogue = listProviders({});
+  const catalogue = listProviders({}, { credentialsFile: ISOLATED_CREDENTIALS });
 
   assert.ok(
     catalogue.length >= 5,
@@ -67,11 +73,15 @@ function testEveryProviderIsListed() {
 }
 
 function testDescriptorReadsTheEnvironment() {
-  const withKey = getProviderDescriptor("openai", { OPENAI_API_KEY: "sk-test" });
+  const withKey = getProviderDescriptor(
+    "openai",
+    { OPENAI_API_KEY: "sk-test" },
+    { credentialsFile: ISOLATED_CREDENTIALS }
+  );
   assert.equal(withKey.configured, true);
   assert.equal(withKey.needsKey, false);
 
-  const withoutKey = getProviderDescriptor("openai", {});
+  const withoutKey = getProviderDescriptor("openai", {}, { credentialsFile: ISOLATED_CREDENTIALS });
   assert.equal(withoutKey.configured, false);
   assert.equal(withoutKey.needsKey, true);
 
@@ -100,8 +110,12 @@ function testProviderEnvTargetsTheRightProvider() {
     // active choice is something else must still find OpenAI's key. The old
     // code read the ACTIVE provider's credential here, which made a typed
     // key look absent precisely when it was being typed.
+    //
+    // The key is filed under "embedder:<provider>", because the chat
+    // model's OpenAI key is a DIFFERENT key and must never become this one.
     const stored = readAll(credentialsFile);
-    assert.equal(stored.openai.apiKey, "sk-openai-value");
+    assert.equal(stored["embedder:openai"].apiKey, "sk-openai-value");
+    assert.equal(stored.openai, undefined, "embedder keys are namespaced");
     assert.equal(credentialFor("openai", {}, credentialsFile), "sk-openai-value");
 
     // A provider with no key gets no key — and no empty string is injected,

@@ -54,8 +54,16 @@ function parseBoolean(value, fallback) {
 const DEFAULT_VOICE_ID = "English_FriendlyPerson";
 
 function getVoiceConfig(env = process.env) {
+  // MINIMAX_* only.
+  //
+  // The OPENAI_* fallbacks here were a leftover from when "OPENAI_" was the
+  // generic name for an OpenAI-shaped provider. Now that OpenAI is a
+  // provider of its own, an OPENAI_BASE_URL set for ChatGPT would send the
+  // voice request to OpenAI's speech endpoint with a MiniMax model name,
+  // and an OPENAI_API_KEY would be sent to MiniMax. The voice would stop
+  // working for reasons that look nothing like the cause.
   const baseUrl = stripTrailingSlash(
-    env.MINIMAX_BASE_URL || env.OPENAI_BASE_URL || "https://api.minimax.io/v1"
+    env.MINIMAX_BASE_URL || "https://api.minimax.io/v1"
   );
 
   return {
@@ -63,7 +71,7 @@ function getVoiceConfig(env = process.env) {
     // audio path working; it should be switched on deliberately.
     enabled: parseBoolean(env.VOICE_ENABLED, false),
 
-    apiKey: env.MINIMAX_API_KEY || env.OPENAI_API_KEY || "",
+    apiKey: env.MINIMAX_API_KEY || "",
     baseUrl,
 
     // speech-2.8-turbo over speech-2.8-hd: in-game latency matters more than

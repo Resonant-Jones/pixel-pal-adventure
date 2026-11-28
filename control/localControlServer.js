@@ -317,6 +317,38 @@ class LocalControlServer {
       return;
     }
 
+    if (request.method === "GET" && requestUrl.pathname === "/model/provider") {
+      json(response, 200, {
+        ok: true,
+        ...(this.runtime?.getLlmStatus?.() || { providers: [], current: null, status: null })
+      });
+      return;
+    }
+
+    if (request.method === "POST" && requestUrl.pathname === "/model/provider/probe") {
+      const body = await readJsonBody(request);
+      const probe = await this.runtime.probeLlmProviderChoice(body);
+      json(response, 200, { ok: probe.ok, probe });
+      return;
+    }
+
+    if (request.method === "POST" && requestUrl.pathname === "/model/provider") {
+      const body = await readJsonBody(request);
+
+      try {
+        const result = await this.runtime.setLlmProvider(body);
+        json(response, result.ok ? 200 : 422, { ...result, ok: result.ok });
+      } catch (error) {
+        json(response, 400, {
+          ok: false,
+          error: error?.message || String(error),
+          code: error?.code || "model_failed",
+          remedy: error?.remedy || null
+        });
+      }
+      return;
+    }
+
     if (request.method === "POST" && requestUrl.pathname.startsWith("/command/")) {
       const body = await readJsonBody(request);
       const type = requestUrl.pathname.replace("/command/", "").replace(/-/g, "_");

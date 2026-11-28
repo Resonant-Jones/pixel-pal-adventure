@@ -11,15 +11,13 @@ const agentLogStream = installAgentLogTee();
 
 const { AgentRuntime } = require("../agent/agentRuntime");
 const { ActionExecutor } = require("../agent/actionExecutor");
-const { MiniMaxClient } = require("../ai/minimaxClient");
-const { GroqClient } = require("../ai/groqClient");
-const { getDeepSeekConfig, validateDeepSeekConfig } = require("../config/deepseek");
-const { OllamaClient } = require("../ai/ollamaClient");
+const {
+  createLlmClient,
+  DEFAULT_PROVIDER_ID,
+  ENV_SELECTABLE_PROVIDER_IDS
+} = require("../ai/providerRegistry");
 const { LocalControlServer } = require("../control/localControlServer");
 const { RuntimeEventBus } = require("../control/runtimeEventBus");
-const { getMiniMaxConfig, validateMiniMaxConfig } = require("../config/minimax");
-const { getGroqConfig, validateGroqConfig } = require("../config/groq");
-const { getOllamaConfig, validateOllamaConfig } = require("../config/ollama");
 const { getSurrealConfig, validateSurrealConfig } = require("../config/surreal");
 const { AnchorStore } = require("../memory/anchorStore");
 const { CompanionIdentityStore } = require("../memory/companionIdentityStore");
@@ -52,54 +50,34 @@ function parseBoolean(value, fallback = false) {
 
 function normalizeProvider(value) {
   if (!value) {
-    return "minimax";
+    return DEFAULT_PROVIDER_ID;
   }
 
-  return String(value).trim().toLowerCase();
+  const normalized = String(value).trim().toLowerCase();
+
+  if (ENV_SELECTABLE_PROVIDER_IDS.includes(normalized)) {
+    return normalized;
+  }
+
+  return DEFAULT_PROVIDER_ID;
 }
 
+// The provider the agent uses when LLM_PROVIDER says nothing.
+//
+// It lives in the registry, because the registry is the list of providers
+// that exist. The environment path and the console picker must agree, and
+// they used not to: this file defaulted to "minimax" while
+// loadSettingsManifest.js defaulted to "groq". With LLM_PROVIDER unset,
+// the dashboard reported Groq while MiniMax answered every request — the
+// same class of bug as DeepSeek being missing from the provider list, and
+// the same fix: one list, read by both.
 function buildLlmClient(env = process.env) {
   const provider = normalizeProvider(env.LLM_PROVIDER);
 
-  if (provider === "minimax") {
-    const minimaxConfig = getMiniMaxConfig(env);
-    validateMiniMaxConfig(minimaxConfig);
-    return {
-      provider,
-      client: new MiniMaxClient(minimaxConfig)
-    };
-  }
-
-  if (provider === "deepseek") {
-    const deepSeekConfig = getDeepSeekConfig(env);
-    validateDeepSeekConfig(deepSeekConfig);
-    return {
-      provider,
-      client: new GroqClient(deepSeekConfig)
-    };
-  }
-
-  if (provider === "groq") {
-    const groqConfig = getGroqConfig(env);
-    validateGroqConfig(groqConfig);
-    return {
-      provider,
-      client: new GroqClient(groqConfig)
-    };
-  }
-
-  if (provider === "ollama") {
-    const ollamaConfig = getOllamaConfig(env);
-    validateOllamaConfig(ollamaConfig);
-    return {
-      provider,
-      client: new OllamaClient(ollamaConfig)
-    };
-  }
-
-  throw new Error(
-      `Unsupported LLM_PROVIDER "${provider}". Use "minimax", "deepseek", "groq", or "ollama".`
-    );
+  return {
+    provider,
+    client: createLlmClient(provider, { env })
+  };
 }
 
 function buildRuntimeConfig(effectiveSettings, env = process.env) {
@@ -261,6 +239,11 @@ async function main() {
     uiPreferenceStore,
     learningStore,
     llmClient,
+    // The runtime rebuilds the client when the user picks a different
+    // model in the console, so the change takes effect on the next turn
+    // instead of at the next restart.
+    llmClientFactory: (providerId, options = {}) =>
+      createLlmClient(providerId, { ...options, env: process.env }),
     actionExecutor,
     surrealClient,
     threadId: runtimeConfig.threadId,
