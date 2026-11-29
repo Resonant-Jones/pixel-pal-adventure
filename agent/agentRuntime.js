@@ -2439,6 +2439,18 @@ class AgentRuntime {
     // keeps the one from the environment and says so.
     await this.loadLlmPreference();
 
+    // Warm the client NOW, not on the first turn.
+    //
+    // Without this, the agent boots with the client the ENVIRONMENT named
+    // (LLM_PROVIDER), and only rebuilds it when something asks the model
+    // a question. Every model call goes through the resolver, so the wrong
+    // provider is never actually used — but the console would report the
+    // environment's provider as "running" until the first thing Guardian
+    // said, which reads as "your choice was ignored".
+    //
+    // One line here, and the status tells the truth from the first breath.
+    this.getLlmClient();
+
     const identityProfile = this.getIdentityPromptProfile();
 
     await this.messageStore.ensureCharacter({
