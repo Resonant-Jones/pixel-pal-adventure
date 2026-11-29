@@ -48,8 +48,10 @@ on a port for either:
 |---|---|---|
 | the pilot | notices when the world stops serving and restarts it | `com.guardian.pilot` |
 | the Bedrock watcher | waits for the iPad to join, and says so every 30s | `com.guardian.bedrockwatch` |
+| the keep-awake | stops the machine sleeping while the world is up | `com.guardian.keepawake` |
 
-The pilot is covered in §5a. The watcher is covered in §5b.
+The pilot is covered in §5a. The watcher is covered in §5b. The keep-awake is
+covered in §5c.
 
 **Why launchd and not one process.** The world has to keep running when the
 terminal closes and when a coding session ends. A child of either does not.
@@ -292,6 +294,36 @@ leave it on the title screen** — then the version comes back in one round
 trip.
 
 It never touches the world. It only reads the log.
+
+## 5c. The keep-awake — the machine must not sleep
+
+**`com.guardian.keepawake`** runs `caffeinate -i -s`. It does one thing:
+while Guardian is up, the machine does not sleep.
+
+This exists because of a measured failure, not a hypothetical one. On
+2026-11-27 the laptop went through **six sleep cycles between 19:17 and
+19:35** — `Entering Sleep state due to 'Maintenance Sleep'`, on battery —
+with the whole stack running and nobody watching. A sleeping machine takes
+the world with it, and a child who opens Minecraft at that moment gets
+nothing.
+
+The pilot recovers from that. It restarted the world ten times in two
+days. But a restart is the wrong medicine for a sleeping machine: it throws
+away the world's state and buys a few minutes before the machine sleeps
+again.
+
+**A SEPARATE JOB, NOT A WRAPPER.** The obvious alternative is to run each
+service under `caffeinate -i`, so the assertion lives and dies with the
+process. That puts a signal-forwarding behaviour in the middle of the
+restart path — and the restart path is the part that has to work when
+everything else has already gone wrong. If `caffeinate` did not forward
+SIGTERM to the server it wrapped, a Paper restart would leave the old JVM
+alive holding the port and the world would refuse to come back.
+
+So the assertion lives on its own, and the service wrappers are untouched.
+
+`-i` prevents idle sleep. `-s` prevents system sleep on mains power.
+Neither can stop a closed lid — that is macOS's business, not this job's.
 
 ## 6. Where the logs are
 

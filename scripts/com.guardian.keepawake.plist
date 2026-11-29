@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.guardian.keepawake.plist
+
+  Keeps the machine awake while the stack is running.
+
+  WHY THIS EXISTS
+
+  A Minecraft server for a child has to be running when the child opens it.
+  This one is running on a laptop, and a laptop sleeps.
+
+  On 2026-11-28 the server was up at 14:28, the display went off at 15:34,
+  and at 16:02 Paper's watchdog fired twice with the server thread RUNNABLE
+  and grinding through entity ticks and natural spawning. That is the shape
+  of a machine that went to sleep and then had a very large backlog to
+  work through when it woke: the thread is busy, not blocked, and it is
+  busy catching up.
+
+  The pilot's job is to notice that the world has stopped serving and bring
+  it back — and it did, ten times in two days. But a restart is the wrong
+  medicine for a sleeping machine. It throws away the world's state and buys
+  a few minutes before the machine sleeps again.
+
+  So the machine must not sleep while the stack is up.
+
+  A SEPARATE JOB, NOT A WRAPPER
+
+  The obvious alternative is to run each service under `caffeinate -i`, so
+  the assertion lives and dies with the process. That puts a signal-
+  forwarding behaviour in the middle of the restart path — and the restart
+  path is the part that has to work when everything else has already gone
+  wrong. If `caffeinate` did not forward SIGTERM to the server it wrapped,
+  a Paper restart would leave the old JVM alive holding the port, and the
+  world would refuse to come back.
+
+  So the assertion lives on its own here, and the service wrappers are left
+  exactly as they were.
+
+  `-i` prevents idle sleep. `-s` prevents system sleep when the machine is
+  on mains power. Neither can stop a closed lid, which is macOS's business
+  and not this job's.
+-->
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.guardian.keepawake</string>
+
+    <key>ProgramArguments</key>
+    <array>
+      <string>/usr/bin/caffeinate</string>
+      <string>-i</string>
+      <string>-s</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- If the assertion is dropped, the machine can sleep again and the
+         world goes quiet. Bring it back. -->
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>LimitLoadToSessionType</key>
+    <array>
+      <string>Aqua</string>
+    </array>
+
+    <key>StandardOutPath</key>
+    <string>/Users/resonant_jones/Keep/MineCraft_Companion/minecraft-ai-companion/.local/logs/keepawake.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/resonant_jones/Keep/MineCraft_Companion/minecraft-ai-companion/.local/logs/keepawake.err</string>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+  </dict>
+</plist>

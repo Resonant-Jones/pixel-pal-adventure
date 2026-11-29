@@ -41,7 +41,7 @@ CONTROL_PORT=8787
 CONSOLE_PORT=8788
 BEDROCK_PORT=19132
 
-LABELS=("com.guardian.surreal" "com.guardian.paper" "com.guardian.agent" "com.guardian.companion" "com.guardian.pilot" "com.guardian.bedrockwatch")
+LABELS=("com.guardian.surreal" "com.guardian.paper" "com.guardian.agent" "com.guardian.companion" "com.guardian.pilot" "com.guardian.bedrockwatch" "com.guardian.keepawake")
 
 C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
 C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_CYAN=$'\033[36m'; C_RED=$'\033[31m'
@@ -237,6 +237,12 @@ print_status() {
   # The Bedrock watcher has no port, so it does not fit the loop above. It
   # gets its own line anyway: it is the difference between watching for the
   # iPad and not watching for it, and "not running" is worth saying out loud.
+  if job_loaded "com.guardian.keepawake"; then
+    ok "$(printf '%-11s' "Awake") the machine will not sleep while Guardian is up"
+  else
+    warn "$(printf '%-11s' "Awake") NOT RUNNING — the machine may sleep and take the world with it"
+  fi
+
   if job_loaded "com.guardian.bedrockwatch"; then
     ok "$(printf '%-11s' "Bedrock") watcher running — waiting for the iPad to join"
   else
@@ -310,6 +316,12 @@ bring_up() {
       return 1
     fi
   fi
+
+  # The machine must not sleep while the stack is up. This goes FIRST: a
+  # laptop that sleeps takes the world with it, and the pilot can only
+  # restart a world that was never broken in the first place.
+  ensure_job_loaded "com.guardian.keepawake"
+  launchctl kickstart -k "$DOMAIN/com.guardian.keepawake" >/dev/null 2>&1 || true
 
   # The world. Paper takes 20-60 seconds to boot.
   #
